@@ -10,8 +10,12 @@ class UpdateController extends \Elgg\Controllers\GenericAction {
   }
   
   protected function execute(): void {
+    echo "Plugin update check started." . PHP_EOL;
     CheckUpdate::Table();
+    echo "Plugin update check completed." . PHP_EOL;
+    echo "Elgg update check started." . PHP_EOL;
     CheckUpdate::Elgg();
+    echo "Elgg update check completed." . PHP_EOL;
   }
   
   protected function success(): OkResponse {

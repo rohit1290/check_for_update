@@ -6,11 +6,11 @@ class CheckUpdate {
   
   public static function Table() {
     elgg_call(ELGG_IGNORE_ACCESS, function() {
-      echo "Plugin update check started\n";
-      
       $plugins = pluginGetList();
       foreach ($plugins as $plugin_id => $plugin) {
         if($plugin['github_url'] == "") { continue; }
+        // Get Plugin Object
+        $plugin_obj = elgg_get_plugin_from_id($plugin_id);
         
         // Github version
         $github_parts = explode("/", $plugin['github_url']);
@@ -39,7 +39,7 @@ class CheckUpdate {
           // }
         }
         
-        $path = elgg_get_plugin_from_id($plugin_id)->getPath();
+        $path = $plugin_obj->getPath();
         $adv_commit = "-";
         if(file_exists("{$path}.git")) {
           $nowpath = getcwd();
@@ -67,27 +67,28 @@ class CheckUpdate {
         $latest_tag_name = str_replace(["v"," "], "", $latest_tag_name);
         $latest_tag_name = trim($latest_tag_name);
         if ($latest_tag_name != $plugin['github_tag_name']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_id, $latest_tag_name) {
-            elgg_get_plugin_from_id($plugin_id)->setSetting('github_tag_name', $latest_tag_name);
+          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $latest_tag_name) {
+            $plugin_obj->setSetting('github_tag_name', $latest_tag_name);
           });
         }
         $github_composer = trim($github_composer);
         if ($github_composer != $plugin['github_composer']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_id, $github_composer) {
-            elgg_get_plugin_from_id($plugin_id)->setSetting('github_composer', $github_composer);
+          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $github_composer) {
+            $plugin_obj->setSetting('github_composer', $github_composer);
           });
         }
         $adv_commit = trim($adv_commit);
         if ($adv_commit != (int) $plugin['github_adv_commit']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_id, $adv_commit) {
-            elgg_get_plugin_from_id($plugin_id)->setSetting('github_adv_commit', $adv_commit);
+          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $adv_commit) {
+            $plugin_obj->setSetting('github_adv_commit', $adv_commit);
           });
         }
+        // Keep DB Connection Alive
+        _elgg_services()->db->getConnection(\Elgg\Database\DbConfig::READ)->executeQuery("SELECT 1");
       }
       
       $time = time();
       elgg_get_plugin_from_id('check_for_update')->setSetting('github_update_time', $time);
-      echo "Plugin update check completed";
     });
   }
   
