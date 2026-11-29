@@ -1,23 +1,27 @@
 <?php
 
-$plugins = pluginGetList();
-$flag = 0;
-foreach ($plugins as $plugin_id => $plugin) {
-	if($plugin['action'] == "Plugin requires update") {
-		$flag++;
+$count = 0;
+foreach (pluginGetList() as $plugin) {
+	if ($plugin['action_key'] === 'check_for_update:status:update') {
+		$count++;
 	}
 }
 
-if ($flag > 0) {
-	echo elgg_view_message('error',
-	'Updates available for '.$flag.' non-core plugins. <a href="'.elgg_get_site_url().'admin/administer_utilities/check_for_update_view">Click here</a> to know more.',
-	['title' => 'Alert!']);
+$title = elgg_echo('check_for_update:alert:title');
+if ($count > 0) {
+	$message = $count === 1
+		? elgg_echo('check_for_update:alert:plugins:one')
+		: elgg_echo('check_for_update:alert:plugins:many', [$count]);
+	$link = elgg_view('output/url', [
+		'href' => 'admin/administer_utilities/check_for_update_view',
+		'text' => elgg_echo('check_for_update:alert:details'),
+	]);
+	echo elgg_view_message('error', elgg_format_element('p', [], $message, ['encode_text' => true]) . $link, ['title' => $title]);
 }
 
-$current = elgg_get_release();
 $latest = elgg_get_plugin_setting('latest_release', 'check_for_update');
-if (version_compare($current, $latest, "<")) {
-	echo elgg_view_message('error',
-	'New version of Elgg (v '.$latest.') available.',
-	['title' => 'Alert!']);
+if (check_for_update_is_version($latest) && version_compare(elgg_get_release(), ltrim($latest, 'vV'), '<')) {
+	echo elgg_view_message('error', elgg_format_element('p', [],
+		elgg_echo('check_for_update:alert:core', [$latest]), ['encode_text' => true]
+	), ['title' => $title]);
 }

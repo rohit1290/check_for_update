@@ -1,105 +1,143 @@
 <?php
 
-function pluginGetList() {
-  return elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() {
-    $plugins = elgg_get_plugins('any');
-    $final = [];
-    
-    foreach ($plugins as $plugin) {
-      if ($plugin === null || !is_dir( $plugin->getPath())) {
-        continue;
-      }
-      $gitURL = $plugin->getRepositoryURL();
-      if($gitURL != "") {
-        $github_parts = explode("/", $gitURL);
-      } else {
-        $github_parts = [
-          1 => "",
-          2 => "",
-          3 => ""
-        ];
-      }
-      if($github_parts[3] == "elgg") {
-        continue;
-      }
-      
-      $id = $plugin->getID();
-      $final[$id]['github_url'] = "";
-      if($github_parts[2] == "github.com") {
-        $final[$id]['github_url'] = $plugin->getRepositoryURL();
-      }
-      $final[$id]['id'] = $id;
-      $final[$id]['status'] = ($plugin->isActive() ? '<p class="label bg-green small">Active</p>' : '<p class="label bg-red small">Inactive</p>');
-      $final[$id]['github_composer'] = elgg_get_plugin_setting('github_composer', $id);
-      $final[$id]['github_tag_name'] = elgg_get_plugin_setting('github_tag_name', $id);
-      $final[$id]['github_adv_commit'] = elgg_get_plugin_setting('github_adv_commit', $id);
-      $final[$id]['current_version'] = $plugin->getVersion();
-      $final[$id]['owner'] = $github_parts[3];
-      
-      $pluginGetVersion = $plugin->getVersion();
-      $versions = [elgg_get_plugin_setting('github_tag_name', $id), elgg_get_plugin_setting('github_composer', $id)];
-      usort($versions, 'version_compare');
-      $maxVersion = end($versions);
-      $pluginNoVer = "0.1";
-      
-      if(!$plugin->isActive()) {
-        $final[$id]['action'] = "Plugin not active";
-        $final[$id]['class'] = "bg-gray disabled";
-      } else if (GitCompare($pluginGetVersion, $pluginNoVer, "==")) {
-        $final[$id]['action'] = "Plugin has no version";
-        $final[$id]['class'] = "bg-gray disabled";
-      } else if (GitCompare($pluginGetVersion, $maxVersion, "<")) {
-        $final[$id]['action'] = "Plugin requires update";
-        $final[$id]['class'] = "bg-red disabled";
-      } else if (GitCompare($pluginGetVersion, $maxVersion, ">")) {
-        $final[$id]['action'] = "Updated plugin installed";
-        $final[$id]['class'] = "bg-yellow disabled";
-      } else if (GitCompare($pluginGetVersion, $maxVersion, "==")) {
-        $final[$id]['action'] = "No Action required";
-        $final[$id]['class'] = "bg-green disabled";
-      } else {
-        $final[$id]['action'] = "Action Unknown";
-        $final[$id]['class'] = "bg-blue disabled";
-      }
-    }
-    // var_dump($final);
-    return $final;
-  });
+function pluginGetList(): array {
+	return elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function () {
+		$rows = [];
+		$prefix = 'check_for_update:status:';
+
+		foreach (elgg_get_plugins('any') as $plugin) {
+			if (!$plugin || !is_dir($plugin->getPath())) {
+				continue;
+			}
+
+			$id = $plugin->getID();
+			$row = [
+				'id' => $id,
+				'github_url' => '',
+				'owner' => '',
+				'repo' => '',
+				'github_tag_name' => $plugin->getMetadata('github_tag_name'),
+				'github_composer' => $plugin->getMetadata('github_composer'),
+				'github_adv_commit' => $plugin->getMetadata('github_adv_commit'),
+				'github_unavailable' => $plugin->getMetadata('github_unavailable') ?? '0',
+				'current_version' => '',
+				'active' => null,
+				'action_key' => $prefix . 'broken',
+				'class' => 'bg-red',
+				'entity' => $plugin,
+			];
+
+			try {
+				$url = parse_url($plugin->getRepositoryURL());
+				$path = trim($url['path'] ?? '', '/');
+				if (strtolower($url['host'] ?? '') === 'github.com'
+					&& preg_match('~^([a-z0-9-]+)/([a-z0-9_.-]+)(?:/|$)~i', $path, $parts)) {
+					$row['owner'] = $parts[1];
+					$row['repo'] = preg_replace('/\.git$/i', '', $parts[2]);
+					if (strcasecmp($row['owner'], 'elgg') === 0) {
+						continue;
+					}
+					$row['github_url'] = "https://github.com/{$row['owner']}/{$row['repo']}";
+				}
+
+				$row['current_version'] = $plugin->getVersion();
+				$row['active'] = $plugin->isActive();
+			} catch (\Throwable $e) {
+				elgg_log(elgg_echo('check_for_update:log:broken', [$id, $e->getMessage()]), 'warning');
+				$row['github_url'] = '';
+				$rows[$id] = $row;
+				continue;
+			}
+
+			// $pluginGetVersio = ''; // Unused variable.
+			$versions = array_filter([$row['github_tag_name'], $row['github_composer']], 'check_for_update_is_version');
+			$versions = array_map(fn ($version) => ltrim($version, 'vV'), $versions);
+			usort($versions, 'version_compare');
+			$latest = end($versions);
+			$current = ltrim($row['current_version'], 'vV');
+
+			if ((string) $row['github_unavailable'] === '1') {
+				[$status, $class] = ['unavailable', 'bg-gray'];
+			} elseif (!$row['active']) {
+				[$status, $class] = ['inactive', 'bg-gray'];
+			} elseif ($current === '0.1' || !check_for_update_is_version($current)) {
+				[$status, $class] = ['no_version', 'bg-gray'];
+			} elseif ($latest === false) {
+				[$status, $class] = ['unknown', 'bg-gray'];
+			} else {
+				[$status, $class] = match (version_compare($current, $latest)) {
+					-1 => ['update', 'bg-red'],
+					0 => ['current', 'bg-green'],
+					1 => ['ahead', 'bg-yellow'],
+				};
+			}
+
+			$row['action_key'] = $prefix . $status;
+			$row['class'] = $class;
+			$rows[$id] = $row;
+		}
+
+		return $rows;
+	});
 }
 
-function getGithubComposerVer($user, $repo) {
-  
-  $url = "https://api.github.com/repos/{$user}/{$repo}/contents/elgg-plugin.php";
-  $data = getGitProperty($url);
-  if (!array_key_exists('download_url', $data) || trim($data['download_url']) === '') {
-    return "-";
-  }
-  $lines = file($data['download_url']);
-  
-  if($lines !== false) {
-    foreach ($lines as $lineNumber => $line) {
-      if (preg_match("/['\"]version['\"]\s*=>\s*['\"]([^'\"]+)['\"]/", $line, $matches)) {
-        return trim($matches[1]);
-      }
-    }
-  }
-    return "-";
+function check_for_update_is_version($version): bool {
+	return is_string($version) && preg_match('/^v?\d+(?:\.\d+)*(?:[-+._]?[a-z][a-z0-9.+_-]*)?$/iD', $version) === 1;
 }
 
-function getGitProperty($url) {
-	$username = elgg_get_plugin_setting('git_username', 'check_for_update');
-	$token = elgg_get_plugin_setting('token', 'check_for_update');
-	$c = curl_init();
-	curl_setopt($c, CURLOPT_USERPWD, "{$username}:{$token}");
-	curl_setopt($c, CURLOPT_URL, $url);
-	curl_setopt($c, CURLOPT_RETURNTRANSFER, true);
-	curl_setopt($c, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; rv:1.8.1.13) Gecko/20080311 Firefox/2.0.0.13');
-	$content = curl_exec($c);
-	curl_close($c);
-	$result = json_decode($content, true);
-  return is_array($result) ? $result : ['download_url' => "", "tag_name" => "", "name" => ""];
+function getGithubComposerVer(string $user, string $repo): ?string {
+	$data = getGitProperty("repos/$user/$repo/contents/elgg-plugin.php", true);
+	if ($data === null) {
+		return null;
+	}
+
+	$content = base64_decode($data['content'] ?? '', true);
+	if (is_string($content) && preg_match("/['\"]version['\"]\s*=>\s*['\"]([^'\"]+)['\"]/", $content, $matches)) {
+		return trim($matches[1]);
+	}
+
+	return '-';
 }
 
-function GitCompare($a, $b, $op) {
-  return version_compare($a, $b, $op);
+function getGitProperty(string $path, bool $allowNotFound = false): ?array {
+	$settings = elgg_get_plugin_from_id('check_for_update');
+	$headers = [
+		'Accept' => 'application/vnd.github+json',
+		'User-Agent' => 'Elgg-check_for_update',
+	];
+	$token = trim((string) $settings?->getSetting('token'));
+	if ($token) {
+		$headers['Authorization'] = 'Bearer ' . $token;
+	}
+
+	static $client;
+	$client ??= elgg_get_http_client(['timeout' => 15, 'connect_timeout' => 5]);
+	try {
+		$response = $client->get('https://api.github.com/' . $path, ['headers' => $headers, 'allow_redirects' => false]);
+		if ($allowNotFound && $response->getStatusCode() === 404) {
+			return [];
+		}
+		if ($response->getStatusCode() === 200) {
+			$result = json_decode((string) $response->getBody(), true);
+			if (is_array($result)) {
+				return $result;
+			}
+		}
+		$reason = 'HTTP ' . $response->getStatusCode();
+		if ($response->getStatusCode() === 200) {
+			$reason = elgg_echo('check_for_update:log:invalid_json');
+		} elseif ($response->getHeaderLine('X-RateLimit-Remaining') === '0') {
+			$reason .= ' (' . elgg_echo('check_for_update:log:rate_limit') . ')';
+		}
+	} catch (\GuzzleHttp\Exception\TransferException $e) {
+		$context = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
+		$reason = elgg_echo('check_for_update:log:transport', [$context['errno'] ?? $e->getCode()]);
+	}
+
+	elgg_log(elgg_echo('check_for_update:log:request', [$path, $reason]), 'warning');
+	return null;
 }
+
+// function GitCompare($a, $b, $op) {
+// 	return version_compare($a, $b, $op);
+// }

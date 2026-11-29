@@ -1,6 +1,6 @@
 {
 	"name": "check_for_update",
-	"description": "Check if a plugin upade is available",
+	"description": "Check for Elgg and plugin updates",
 	"homepage": "http://www.campuskarma.in/",
 	"type": "elgg-plugin",
 	"keywords": ["elgg", "plugin", "admin"],
@@ -10,6 +10,6 @@
 		"issues": "https://github.com/rohit1290/check_for_update/issues"
 	},
 	"conflict": {
-		"elgg/elgg": "<6.0"
+		"elgg/elgg": "<7.0"
 	}
 }

@@ -3,115 +3,136 @@
 namespace CheckForUpdate\Events;
 
 class CheckUpdate {
-  
-  public static function Table() {
-    elgg_call(ELGG_IGNORE_ACCESS, function() {
-      $plugins = pluginGetList();
-      foreach ($plugins as $plugin_id => $plugin) {
-        if($plugin['github_url'] == "") { continue; }
-        // Get Plugin Object
-        $plugin_obj = elgg_get_plugin_from_id($plugin_id);
-        
-        // Github version
-        $github_parts = explode("/", $plugin['github_url']);
-        $github_owner = $github_parts[3];
-        $github_repo = $github_parts[4];
-        
-        // Github Composer Version
-        $github_composer = getGithubComposerVer($github_owner, $github_repo);
-        
-        // Github Tag Name
-        $github_rel = getGitProperty("https://api.github.com/repos/$github_owner/$github_repo/releases/latest");
-        $latest_tag_name = $github_rel['tag_name'] ?? '-';
-        
-        // Github SHA ID
-        $github_tags = getGitProperty("https://api.github.com/repos/$github_owner/$github_repo/tags");
-        if (count($github_tags) > 0) {
-          if ($latest_tag_name == "" || $latest_tag_name == null) {
-            $latest_tag_name = $github_tags[0]['name'];
-          }
-          
-          // foreach ($github_tags as $github_tag) {
-          // 	if ($github_tag['name'] == $latest_tag_name) {
-          // 		$github_sha = $github_tag['commit']['sha'];
-          // 		break;
-          // 	}
-          // }
-        }
-        
-        $path = $plugin_obj->getPath();
-        $adv_commit = "-";
-        if(file_exists("{$path}.git")) {
-          $nowpath = getcwd();
-          chdir($path);
-          $github_sha = exec("git rev-parse HEAD");
-          chdir($nowpath);
-          
-          if(strlen($github_sha) == 40) {
-            // # of advance commit
-            $adv_commit = 0;
-            $github_commits = getGitProperty("https://api.github.com/repos/$github_owner/$github_repo/commits");
-            if(count($github_commits) > 0) {
-              foreach ($github_commits as $github_commit) {
-                if(array_key_exists('sha', $github_commit)) {
-                  if ($github_commit['sha'] == $github_sha) {
-                    break;
-                  }
-                }
-                $adv_commit++;
-              }
-            }
-          }
-        }
-        
-        $latest_tag_name = str_replace(["v"," "], "", $latest_tag_name);
-        $latest_tag_name = trim($latest_tag_name);
-        if ($latest_tag_name != $plugin['github_tag_name']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $latest_tag_name) {
-            $plugin_obj->setSetting('github_tag_name', $latest_tag_name);
-          });
-        }
-        $github_composer = trim($github_composer);
-        if ($github_composer != $plugin['github_composer']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $github_composer) {
-            $plugin_obj->setSetting('github_composer', $github_composer);
-          });
-        }
-        $adv_commit = trim($adv_commit);
-        if ($adv_commit != (int) $plugin['github_adv_commit']) {
-          elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function() use ($plugin_obj, $adv_commit) {
-            $plugin_obj->setSetting('github_adv_commit', $adv_commit);
-          });
-        }
-        // Keep DB Connection Alive
-        _elgg_services()->db->getConnection(\Elgg\Database\DbConfig::READ)->executeQuery("SELECT 1");
-      }
-      
-      $time = time();
-      elgg_get_plugin_from_id('check_for_update')->setSetting('github_update_time', $time);
-    });
-  }
-  
-  public static function Elgg() {
-    $url = "https://api.github.com/repos/elgg/elgg/releases";
-    $c = curl_init();
-    curl_setopt($c, CURLOPT_URL, $url);
-    curl_setopt($c, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($c, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; rv:1.8.1.13) Gecko/20080311 Firefox/2.0.0.13');
-    $content = curl_exec($c);
-    curl_close($c);
-    $result = json_decode($content, true);
-    $current = elgg_get_release();
-    $tag_name = 0;
-    foreach ($result as $key => $v) {
-      if ($key >= 5) break;
-      if(GitCompare($current, $v['tag_name'], "<=")) {
-        $tag_name = $v['tag_name'];
-        break;
-      }
-    }
-    if($tag_name != 0) {
-      elgg_get_plugin_from_id('check_for_update')->setSetting('latest_release', $tag_name);
-    }
-  }
+
+	public static function Table(): bool {
+		return elgg_call(ELGG_IGNORE_ACCESS | ELGG_SHOW_DISABLED_ENTITIES, function () {
+			$complete = true;
+			foreach (pluginGetList() as $plugin) {
+				if ($plugin['github_url'] === '') {
+					continue;
+				}
+
+				$path = "repos/{$plugin['owner']}/{$plugin['repo']}";
+				$release = getGitProperty("$path/releases/latest", true);
+				$tag = $release['tag_name'] ?? null;
+				$tags = [];
+				if ($release !== null && !check_for_update_is_version($tag)) {
+					$tags = getGitProperty("$path/tags", true);
+					if ($tags === []) {
+						$repository = getGitProperty($path, true);
+						if ($repository === []) {
+							elgg_log(elgg_echo('check_for_update:log:unavailable', [$path]), 'warning');
+							$complete = self::savePluginSetting($plugin, 'github_unavailable', '1') && $complete;
+							continue;
+						}
+						if ($repository === null) {
+							$tags = null;
+						}
+					}
+					foreach ($tags ?? [] as $entry) {
+						if (check_for_update_is_version($entry['name'] ?? null)) {
+							$tag = $entry['name'];
+							break;
+						}
+					}
+				}
+
+				$version = getGithubComposerVer($plugin['owner'], $plugin['repo']);
+				$commits = self::countNewerCommits($plugin['entity']->getPath(), $path);
+
+				foreach ([
+					'github_tag_name' => $release === null || $tags === null ? null : self::normalizeVersion($tag),
+					'github_composer' => $version === null ? null : self::normalizeVersion($version),
+					'github_adv_commit' => $commits,
+					'github_unavailable' => $release === null || $tags === null ? null : '0',
+				] as $name => $value) {
+					if ($value === null) {
+						$complete = false;
+					} elseif (!self::savePluginSetting($plugin, $name, $value)) {
+						$complete = false;
+					}
+				}
+			}
+
+			if (!$complete) {
+				return false;
+			}
+
+			return self::saveCheckSetting('github_update_time', time());
+		});
+	}
+
+	public static function Elgg(): bool {
+		$release = getGitProperty('repos/elgg/elgg/releases/latest');
+		$tag = $release['tag_name'] ?? null;
+		if (!check_for_update_is_version($tag)) {
+			return false;
+		}
+
+		return self::saveCheckSetting('latest_release', self::normalizeVersion($tag));
+	}
+
+	public static function cron(): void {
+		$plugins = self::Table();
+		$core = self::Elgg();
+		if (!$plugins || !$core) {
+			elgg_log(elgg_echo('check_for_update:update:incomplete'), 'warning');
+		}
+	}
+
+	private static function savePluginSetting(array $plugin, string $name, string $value): bool {
+		if ((string) $plugin[$name] === $value || $plugin['entity']->setSetting($name, $value)) {
+			return true;
+		}
+
+		elgg_log(elgg_echo('check_for_update:log:save', [$plugin['id'], $name]), 'warning');
+		return false;
+	}
+
+	private static function saveCheckSetting(string $name, string|int $value): bool {
+		if (elgg_get_plugin_from_id('check_for_update')?->setSetting($name, $value)) {
+			return true;
+		}
+
+		elgg_log(elgg_echo('check_for_update:log:save', ['check_for_update', $name]), 'warning');
+		return false;
+	}
+
+	private static function normalizeVersion(mixed $version): string {
+		return check_for_update_is_version($version) ? ltrim($version, 'vV') : '-';
+	}
+
+	private static function countNewerCommits(string $directory, string $path): ?string {
+		if (!file_exists($directory . '/.git') || !function_exists('exec')) {
+			return '-';
+		}
+
+		$gitDir = rtrim($directory, '/') . '/.git';
+		$sha = exec('git --git-dir=' . escapeshellarg($gitDir) . ' rev-parse --verify HEAD 2>/dev/null');
+		if (!is_string($sha) || !preg_match('/^[a-f0-9]{40}$/D', $sha)) {
+			elgg_log(elgg_echo('check_for_update:log:git_head', [$path]), 'warning');
+			return '-';
+		}
+
+		$commits = getGitProperty("$path/commits?per_page=1");
+		if ($commits === null) {
+			return null;
+		}
+
+		$remoteHead = $commits[0]['sha'] ?? '';
+		if (!preg_match('/^[a-f0-9]{40}$/D', $remoteHead)) {
+			return '-';
+		}
+		if ($sha === $remoteHead) {
+			return '0';
+		}
+
+		$comparison = getGitProperty("$path/compare/$sha...$remoteHead?per_page=1", true);
+		if ($comparison === null) {
+			return null;
+		}
+		// A local-only commit may be unknown to GitHub.
+		$count = $comparison['ahead_by'] ?? null;
+		return is_int($count) ? (string) $count : '-';
+	}
 }
